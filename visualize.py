@@ -253,7 +253,7 @@ def tiles(df, settings):
 def settings_block(settings):
     keep = ["n", "m", "k_A", "k_b", "k_c", "A_integer", "b_integer", "c_integer", "seed",
             "target_both_optimal", "max_draws", "total_draws", "both_optimal", "hit_cap", "run_seconds",
-            "solver_tol", "opt_tol", "unique_tol", "tight_tol", "int_tol", "highs_version"]
+            "solver_tol", "opt_tol", "dual_tol", "unique_tol", "tight_tol", "int_tol", "highs_version"]
     rows = "".join(f"<tr><th>{esc(k)}</th><td>{esc(fmt(settings[k]) if isinstance(settings[k], float) else settings[k])}</td></tr>"
                    for k in keep if k in settings)
     return f'<table class="settings">{rows}</table>'

@@ -9,6 +9,11 @@ Checks to run before trusting any simulation output.
    nearest-optimum distance independently of the solver.
 3. The m = n bounded rate. With m = n, symmetric entries and c independent of A,
    the LP is always feasible and is bounded with probability exactly 2^(-n).
+4. The two LP uniqueness tests (duals at a nondegenerate vertex, coordinate
+   ranges otherwise) agree wherever both can be applied. The range test works
+   with a small tolerance on the objective, so it cannot separate a true tie
+   from a near-tie (smallest relative dual below about 10^(-3)); those near-ties
+   are counted and reported but not compared.
 
 Usage: python validate.py      (exits with status 1 if any check fails)
 """
@@ -161,10 +166,45 @@ def square_rate(n_values=(3, 4, 5), draws=4000):
               f"difference {abs(bounded - p) / se:.1f} standard errors")
 
 
+# ---------------------------------------------------------------------------
+# 4. The two uniqueness tests agree
+# ---------------------------------------------------------------------------
+
+def uniqueness_agree(per_setting=500):
+    print("4. LP uniqueness: dual test vs coordinate-range test on nondegenerate vertices")
+    for integer, k in ((True, 3), (False, 100)):
+        both, disagree, multiple, near = 0, [], 0, 0
+        for i in range(per_setting):
+            rng = np.random.default_rng([555, int(integer), i])
+            n = 2 + i % 3
+            A, b, c = S.generate(rng, n, 2 * n, k, 10 * k, k, integer, integer, integer)
+            r = S.safe_run_draw(A, b, c, lp_only=True)
+            if r.get("uniqueness_method") != "duals":
+                continue
+            if 0 < r["lp_min_dual_rel"] < 1e-3:
+                near += 1
+                continue
+            v = r["lp_value"]
+            x = arr(r["x_star"].split())
+            A_opt, b_opt = S.with_objective_row(A, b, c, v)
+            ranges = S.coordinate_ranges(A_opt, b_opt, np.zeros(n, dtype=bool))
+            by_ranges = bool(np.all(ranges < S.UNIQUE_TOL * (1 + np.max(np.abs(x)))))
+            by_duals = r["outcome"] != "lp_multiple"
+            both += 1
+            multiple += not by_duals
+            if by_ranges != by_duals:
+                disagree.append((i, by_duals, by_ranges, r["lp_min_dual_rel"]))
+        mode = "integer" if integer else "float"
+        check(f"{mode} data: {both} nondegenerate vertices ({multiple} with multiple optima)", not disagree,
+              f"{len(disagree)} disagreements, {near} near-ties not compared"
+              + (f", first: {disagree[0]}" if disagree else ""))
+
+
 if __name__ == "__main__":
     hand_examples()
     brute_force()
     square_rate()
+    uniqueness_agree()
     print()
     if failures:
         print(f"{len(failures)} check(s) FAILED:")

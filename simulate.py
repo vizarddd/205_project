@@ -46,8 +46,11 @@ SEED = 205                 # draw i uses the random generator seeded with (SEED,
 SOLVER_TOL = 1e-9          # HiGHS primal, dual and MIP feasibility tolerances
 OPT_TOL = 1e-9             # a point counts as optimal if its objective is within
                            #   OPT_TOL * max(1, |optimal value|) of the optimum
-UNIQUE_TOL = 1e-6          # LP optimum is unique if every coordinate's range over
-                           #   the optimal set is below UNIQUE_TOL * (1 + ||x*||_inf)
+DUAL_TOL = 1e-9            # nondegenerate vertex: LP optimum is unique if every dual
+                           #   y_i = (B^(-T) c)_i exceeds DUAL_TOL * max_i |y_i|
+UNIQUE_TOL = 1e-6          # degenerate vertex (or no vertex): LP optimum is unique if
+                           #   every coordinate's range over the optimal set is below
+                           #   UNIQUE_TOL * (1 + ||x*||_inf)
 TIGHT_TOL = 1e-9           # constraint i is tight if |b_i - a_i x*| is below
                            #   TIGHT_TOL * (1 + |b_i| + ||a_i||_1 * ||x*||_inf)
 INT_TOL = 1e-9             # x*_j counts as an integer if within INT_TOL * (1 + |x*_j|)
@@ -107,6 +110,18 @@ class SolverError(Exception):
     pass
 
 
+# If HiGHS returns an unexpected status (it occasionally reports "Unknown" on a
+# well-posed problem), the solve is retried with the next strategy in the list.
+# Retries are counted per draw in the solver_retries column.
+LP_STRATEGIES = [
+    {"solver": "simplex"},                              # dual simplex (default)
+    {"solver": "simplex", "simplex_strategy": 4},       # primal simplex
+    {"solver": "ipm", "run_crossover": "on"},           # interior point, crossed over to a vertex
+]
+MIP_STRATEGIES = [{}, {"presolve": "off"}]
+_retries = [0]
+
+
 def solve(cost, A, b, integer, maximize, col_lower=None, col_upper=None):
     """
     Solve  max/min cost^T x  subject to  A x <= b,  col_lower <= x <= col_upper.
@@ -115,18 +130,7 @@ def solve(cost, A, b, integer, maximize, col_lower=None, col_upper=None):
     """
     A = np.asarray(A, dtype=float)
     m, n = A.shape
-    h = highspy.Highs()
-    h.setOptionValue("output_flag", False)
-    h.setOptionValue("primal_feasibility_tolerance", SOLVER_TOL)
-    h.setOptionValue("dual_feasibility_tolerance", SOLVER_TOL)
     integer = np.asarray(integer, dtype=bool)
-    if integer.any():
-        h.setOptionValue("mip_feasibility_tolerance", SOLVER_TOL)
-        h.setOptionValue("mip_rel_gap", 0.0)
-        h.setOptionValue("mip_abs_gap", 0.0)
-    else:
-        h.setOptionValue("solver", "simplex")  # simplex returns a vertex
-
     lp = highspy.HighsLp()
     lp.num_col_ = n
     lp.num_row_ = m
@@ -143,18 +147,34 @@ def solve(cost, A, b, integer, maximize, col_lower=None, col_upper=None):
     if integer.any():
         lp.integrality_ = [highspy.HighsVarType.kInteger if f else highspy.HighsVarType.kContinuous
                            for f in integer]
-    h.passModel(lp)
-    h.run()
-    st = h.getModelStatus()
+
     S = highspy.HighsModelStatus
-    if st == S.kOptimal:
-        x = np.array(h.getSolution().col_value)
-        return "optimal", x, h.getInfo().objective_function_value
-    if st == S.kInfeasible:
-        return "infeasible", None, None
-    if st in (S.kUnbounded, S.kUnboundedOrInfeasible):
-        return "unbounded", None, None
-    raise SolverError(f"HiGHS status {h.modelStatusToString(st)}")
+    statuses = []
+    for i, opts in enumerate(MIP_STRATEGIES if integer.any() else LP_STRATEGIES):
+        if i > 0:
+            _retries[0] += 1
+        h = highspy.Highs()
+        h.setOptionValue("output_flag", False)
+        h.setOptionValue("primal_feasibility_tolerance", SOLVER_TOL)
+        h.setOptionValue("dual_feasibility_tolerance", SOLVER_TOL)
+        if integer.any():
+            h.setOptionValue("mip_feasibility_tolerance", SOLVER_TOL)
+            h.setOptionValue("mip_rel_gap", 0.0)
+            h.setOptionValue("mip_abs_gap", 0.0)
+        for k, v in opts.items():
+            h.setOptionValue(k, v)
+        h.passModel(lp)
+        h.run()
+        st = h.getModelStatus()
+        if st == S.kOptimal:
+            x = np.array(h.getSolution().col_value)
+            return "optimal", x, h.getInfo().objective_function_value
+        if st == S.kInfeasible:
+            return "infeasible", None, None
+        if st in (S.kUnbounded, S.kUnboundedOrInfeasible):
+            return "unbounded", None, None
+        statuses.append(h.modelStatusToString(st))
+    raise SolverError("HiGHS status " + ", then ".join(statuses))
 
 
 # ---------------------------------------------------------------------------
@@ -227,8 +247,10 @@ def run_draw(A, b, c, lp_only=False):
         "dist_inf": np.nan, "dist_l1": np.nan, "dist_l2": np.nan,
         "round_dist_inf": np.nan, "round_feasible": np.nan, "round_optimal": np.nan,
         "gap": np.nan, "exact_check_failed": np.nan,
-        "t_lp": np.nan, "t_ip": np.nan, "error": "",
+        "lp_min_dual_rel": np.nan, "uniqueness_method": "",
+        "t_lp": np.nan, "t_ip": np.nan, "solver_retries": 0, "error": "",
     }
+    _retries[0] = 0
     t0 = time.perf_counter()
     try:
         # LP feasibility (objective 0), then the LP itself
@@ -243,15 +265,8 @@ def run_draw(A, b, c, lp_only=False):
         if status == "infeasible":
             raise SolverError("LP infeasible after feasibility check passed")
 
-        # LP uniqueness: ranges of each coordinate over the optimal set
-        A_opt, b_opt = with_objective_row(A, b, c, v)
-        ranges = coordinate_ranges(A_opt, b_opt, cont)
-        unique = bool(np.all(ranges < UNIQUE_TOL * (1 + np.max(np.abs(x)))))
         row["lp_value"] = v
         row["x_star"] = vec_str(x)
-        if not unique:
-            row["outcome"] = "lp_multiple"
-            return row
 
         # Vertex properties
         slack = b - A @ x
@@ -259,9 +274,30 @@ def run_draw(A, b, c, lp_only=False):
         tight = np.abs(slack) <= TIGHT_TOL * scale
         row["n_tight"] = int(tight.sum())
         row["degenerate"] = bool(tight.sum() > n)
-        if tight.sum() == n:
-            row["cond_B"] = float(np.linalg.cond(A[tight]))
         row["x_star_integral"] = bool(np.all(np.abs(x - np.round(x)) <= INT_TOL * (1 + np.abs(x))))
+
+        # LP uniqueness.
+        # Nondegenerate vertex (exactly n tight rows, B invertible): the optimum is unique
+        # exactly when every dual y = B^(-T) c is strictly positive. A zero dual means an
+        # edge of optimal points leaves the vertex.
+        # Otherwise: maximize and minimize each coordinate over the optimal set (2n LPs).
+        B = A[tight]
+        if tight.sum() == n and np.linalg.matrix_rank(B) == n:
+            row["cond_B"] = float(np.linalg.cond(B))
+            y = np.linalg.solve(B.T, c)
+            scale_y = np.max(np.abs(y))
+            row["lp_min_dual_rel"] = float(np.min(y) / scale_y) if scale_y > 0 else 0.0
+            unique = bool(scale_y > 0 and np.min(y) > DUAL_TOL * scale_y)
+            row["uniqueness_method"] = "duals"
+        else:
+            A_opt, b_opt = with_objective_row(A, b, c, v)
+            ranges = coordinate_ranges(A_opt, b_opt, cont)
+            unique = bool(np.all(ranges < UNIQUE_TOL * (1 + np.max(np.abs(x)))))
+            row["uniqueness_method"] = "ranges"
+        if not unique:
+            row["outcome"] = "lp_multiple"
+            return row
+
         row["outcome"] = "lp_unique"   # provisional; replaced below unless lp_only
         if lp_only:
             return row
@@ -330,10 +366,12 @@ def run_draw(A, b, c, lp_only=False):
 
 def safe_run_draw(A, b, c, lp_only=False):
     try:
-        return run_draw(A, b, c, lp_only=lp_only)
+        row = run_draw(A, b, c, lp_only=lp_only)
     except SolverError as e:
-        return {"rank_A": int(np.linalg.matrix_rank(A)), "c_is_zero": bool(not np.any(c)),
-                "outcome": "solver_error", "error": str(e)}
+        row = {"rank_A": int(np.linalg.matrix_rank(A)), "c_is_zero": bool(not np.any(c)),
+               "outcome": "solver_error", "error": str(e)}
+    row["solver_retries"] = _retries[0]
+    return row
 
 
 # ---------------------------------------------------------------------------
@@ -344,9 +382,10 @@ SETTING_COLUMNS = ["draw", "seed", "n", "m", "k_A", "k_b", "k_c", "A_integer", "
 RESULT_COLUMNS = [
     "rank_A", "c_is_zero", "outcome",
     "lp_value", "x_star", "n_tight", "degenerate", "cond_B", "x_star_integral",
+    "uniqueness_method", "lp_min_dual_rel",
     "ip_value", "z_star", "dist_inf", "dist_l1", "dist_l2",
     "round_dist_inf", "round_feasible", "round_optimal",
-    "gap", "exact_check_failed", "t_lp", "t_ip", "error",
+    "gap", "exact_check_failed", "t_lp", "t_ip", "solver_retries", "error",
 ]
 COLUMNS = SETTING_COLUMNS + RESULT_COLUMNS
 
@@ -366,7 +405,7 @@ def settings_dict():
         "A_integer": A_INTEGER, "b_integer": B_INTEGER, "c_integer": C_INTEGER,
         "target_both_optimal": TARGET_BOTH_OPTIMAL, "max_draws": MAX_DRAWS, "seed": SEED,
         "solver_tol": SOLVER_TOL, "opt_tol": OPT_TOL, "unique_tol": UNIQUE_TOL,
-        "tight_tol": TIGHT_TOL, "int_tol": INT_TOL,
+        "tight_tol": TIGHT_TOL, "int_tol": INT_TOL, "dual_tol": DUAL_TOL,
         "highs_version": highspy.Highs().version(),
     }
 

@@ -46,13 +46,20 @@ COLUMNS = {
 
     "lp_value": dict(kind="numeric", applies=LP_OPT, text="Optimal LP objective value c^T x*."),
     "x_star": dict(kind="vector", applies=LP_OPT, text="The LP optimal vertex x* returned by dual simplex."),
-    "n_tight": dict(kind="category", applies=LP_UNIQUE,
+    "uniqueness_method": dict(kind="category", applies=LP_OPT, text=(
+        "How LP uniqueness was decided. duals: x* is a nondegenerate vertex, and the optimum is unique exactly when "
+        "every dual y = B^(-T) c is strictly positive. ranges: degenerate or no vertex, so each coordinate was "
+        "maximized and minimized over the optimal set (2n LPs).")),
+    "lp_min_dual_rel": dict(kind="numeric", applies=LP_OPT + ", nondegenerate only", text=(
+        "Smallest dual divided by the largest, at a nondegenerate vertex. Near 0 means c is close to producing "
+        "multiple LP optima (an almost-tie between x* and a neighbouring vertex).")),
+    "n_tight": dict(kind="category", applies=LP_OPT,
                     text="Number of constraints that hold with equality at x*. A vertex needs at least n."),
-    "degenerate": dict(kind="bool", applies=LP_UNIQUE,
+    "degenerate": dict(kind="bool", applies=LP_OPT,
                        text="True if more than n constraints are tight at x*, so the optimal basis is not unique."),
-    "cond_B": dict(kind="numeric", applies=LP_UNIQUE + ", nondegenerate only", log=True,
+    "cond_B": dict(kind="numeric", applies=LP_OPT + ", nondegenerate only", log=True,
                    text="Condition number of the n by n matrix B of tight rows at x* (2-norm). Empty when degenerate."),
-    "x_star_integral": dict(kind="bool", applies=LP_UNIQUE,
+    "x_star_integral": dict(kind="bool", applies=LP_OPT,
                             text="True if x* is already an integer point, in which case the distance is 0."),
 
     "ip_value": dict(kind="numeric", applies=BOTH, text="Optimal IP objective value c^T z*."),
@@ -79,5 +86,8 @@ COLUMNS = {
                                     "in exact rational arithmetic. Should always be False."),
     "t_lp": dict(kind="numeric", applies=ALL, text="Seconds spent on LP solves for the draw."),
     "t_ip": dict(kind="numeric", applies=LP_UNIQUE, text="Seconds spent on IP solves for the draw."),
+    "solver_retries": dict(kind="category", applies=ALL, text=(
+        "Number of times a solve returned an unexpected status and was retried with another strategy "
+        "(dual simplex, then primal simplex, then interior point with crossover; for IPs, presolve off).")),
     "error": dict(kind="text", applies="solver_error draws", text="Message from a failed solve."),
 }
