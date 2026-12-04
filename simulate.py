@@ -22,7 +22,7 @@ Output: results/run_<date>_<time>/output.csv and settings.json
 # Settings
 # ---------------------------------------------------------------------------
 
-N = 6                      # number of variables
+N = 4                      # number of variables
 
 
 def m_of_n(n):
@@ -30,11 +30,11 @@ def m_of_n(n):
     return 2 * n
 
 
-K_A = 100                  # A entries drawn from [-K_A, K_A]
-K_B = 1000                 # b entries drawn from [-K_B, K_B]
-K_C = 100                  # c entries drawn from [-K_C, K_C]
+K_A = 2                    # A entries drawn from [-K_A, K_A]
+K_B = 20                   # b entries drawn from [-K_B, K_B]
+K_C = 10                   # c entries drawn from [-K_C, K_C]
 
-A_INTEGER = False          # True: uniform on the integers {-k, ..., k}
+A_INTEGER = True           # True: uniform on the integers {-k, ..., k}
 B_INTEGER = False          # False: uniform on the interval [-k, k]
 C_INTEGER = False
 
@@ -60,6 +60,7 @@ PROGRESS_EVERY = 1000      # print a progress line every this many draws
 # ---------------------------------------------------------------------------
 
 import csv
+import itertools
 import json
 import os
 import time
@@ -221,6 +222,43 @@ def coordinate_ranges(A, b, integer):
     return ranges
 
 
+def int_det(M):
+    """Exact determinant of a square integer matrix (Bareiss fraction-free elimination)."""
+    M = [list(r) for r in M]
+    k = len(M)
+    sign, prev = 1, 1
+    for i in range(k - 1):
+        if M[i][i] == 0:
+            swap = next((r for r in range(i + 1, k) if M[r][i] != 0), None)
+            if swap is None:
+                return 0
+            M[i], M[swap] = M[swap], M[i]
+            sign = -sign
+        for r in range(i + 1, k):
+            for c in range(i + 1, k):
+                M[r][c] = (M[r][c] * M[i][i] - M[r][i] * M[i][c]) // prev
+        prev = M[i][i]
+    return sign * M[k - 1][k - 1]
+
+
+def max_subdeterminant(A):
+    """
+    Delta(A): the largest absolute value of the determinant of any square submatrix
+    of A, over all sizes 1 to min(m, n). A must be integer. Computed exactly.
+    """
+    Ai = [[int(round(v)) for v in row] for row in np.asarray(A)]
+    m, n = len(Ai), len(Ai[0])
+    best = 0
+    for k in range(1, min(m, n) + 1):
+        for rows in itertools.combinations(range(m), k):
+            sub_rows = [Ai[r] for r in rows]
+            for cols in itertools.combinations(range(n), k):
+                d = abs(int_det([[row[c] for c in cols] for row in sub_rows]))
+                if d > best:
+                    best = d
+    return best
+
+
 def vec_str(x):
     return "" if x is None else " ".join(repr(float(v)) for v in x)
 
@@ -248,6 +286,7 @@ def run_draw(A, b, c, lp_only=False):
         "round_dist_inf": np.nan, "round_feasible": np.nan, "round_optimal": np.nan,
         "gap": np.nan, "exact_check_failed": np.nan,
         "lp_min_dual_rel": np.nan, "uniqueness_method": "",
+        "delta": np.nan, "bound_n_delta": np.nan, "dist_over_n_delta": np.nan, "bound_holds": np.nan,
         "t_lp": np.nan, "t_ip": np.nan, "solver_retries": 0, "error": "",
     }
     _retries[0] = 0
@@ -359,6 +398,15 @@ def run_draw(A, b, c, lp_only=False):
 
         # Exact recheck of the solver's integer points
         row["exact_check_failed"] = not (exact_feasible(A, b, z_solver) and exact_feasible(A, b, z))
+
+        # Cook-Gerards-Schrijver-Tardos bound: some optimal integer point lies within
+        # n * Delta(A) of x* in the infinity norm. Only stated for integer A.
+        if np.all(A == np.round(A)):
+            delta = max_subdeterminant(A)
+            row["delta"] = delta
+            row["bound_n_delta"] = n * delta
+            row["dist_over_n_delta"] = row["dist_inf"] / (n * delta)
+            row["bound_holds"] = bool(row["dist_inf"] <= n * delta * (1 + 1e-12))
         return row
     finally:
         row["t_ip"] = time.perf_counter() - t0
@@ -385,7 +433,9 @@ RESULT_COLUMNS = [
     "uniqueness_method", "lp_min_dual_rel",
     "ip_value", "z_star", "dist_inf", "dist_l1", "dist_l2",
     "round_dist_inf", "round_feasible", "round_optimal",
-    "gap", "exact_check_failed", "t_lp", "t_ip", "solver_retries", "error",
+    "gap", "exact_check_failed",
+    "delta", "bound_n_delta", "dist_over_n_delta", "bound_holds",
+    "t_lp", "t_ip", "solver_retries", "error",
 ]
 COLUMNS = SETTING_COLUMNS + RESULT_COLUMNS
 

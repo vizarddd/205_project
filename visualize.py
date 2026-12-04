@@ -246,6 +246,11 @@ def tiles(df, settings):
         ("max distance (inf-norm)", fmt(d.max()) if len(d) else "-"),
         ("rounding x* is IP optimal", f"{100 * rf.mean():.1f}%" if len(rf.dropna()) else "-"),
     ]
+    bh = as_bool(both["bound_holds"]).dropna() if "bound_holds" in both else pd.Series(dtype=float)
+    if len(bh):
+        r = pd.to_numeric(both.dist_over_n_delta, errors="coerce")
+        items.append(("draws violating dist <= n*Delta", f"{int((~bh.astype(bool)).sum()):,} of {len(bh):,}"))
+        items.append(("largest dist / (n*Delta)", fmt(r.max())))
     return '<div class="tiles">' + "".join(
         f'<div class="tile"><div class="tv">{v}</div><div class="tl">{esc(k)}</div></div>' for k, v in items) + "</div>"
 
@@ -306,7 +311,10 @@ def build(run_dir):
                 f'{settings["target_both_optimal"]:,} draws with both problems optimal.</strong></p>')
 
     shown = [c for c, m in COLUMNS.items() if m["kind"] not in ("setting", "id")]
-    order = ["outcome", "dist_inf"] + [c for c in shown if c not in ("outcome", "dist_inf")]
+    first = ["outcome", "dist_inf"]
+    if "bound_holds" in df and df["bound_holds"].notna().any():
+        first += ["bound_holds", "dist_over_n_delta", "delta"]
+    order = first + [c for c in shown if c not in first]
     sections = "".join(column_section(c, COLUMNS[c], df) for c in order)
     nav = "".join(f'<a href="#{c}">{c}</a>' for c in order)
 

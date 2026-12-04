@@ -84,6 +84,18 @@ COLUMNS = {
     "exact_check_failed": dict(kind="bool", applies=BOTH,
                                text="True if an integer point returned by the solver violates Az <= b when checked "
                                     "in exact rational arithmetic. Should always be False."),
+    "delta": dict(kind="numeric", applies=BOTH + ", integer A only", text=(
+        "Delta(A): the largest absolute determinant of any square submatrix of A, over all sizes from 1 by 1 "
+        "up to n by n. Computed exactly in integer arithmetic.")),
+    "bound_n_delta": dict(kind="numeric", applies=BOTH + ", integer A only", text=(
+        "n * Delta(A), the Cook-Gerards-Schrijver-Tardos (1986) bound: for integer A, if the LP has an optimum and "
+        "the IP is feasible, some optimal integer point lies within n * Delta(A) of x* in the infinity norm.")),
+    "dist_over_n_delta": dict(kind="numeric", applies=BOTH + ", integer A only", text=(
+        "dist_inf divided by n * Delta(A). The bound says this is at most 1. Values near 1 mean the bound is "
+        "close to tight on that draw; values near 0 mean it is loose.")),
+    "bound_holds": dict(kind="bool", applies=BOTH + ", integer A only", headline=True, text=(
+        "Whether dist_inf <= n * Delta(A) on this draw. A single False would contradict the theorem (or reveal a "
+        "bug), so every False should be inspected.")),
     "t_lp": dict(kind="numeric", applies=ALL, text="Seconds spent on LP solves for the draw."),
     "t_ip": dict(kind="numeric", applies=LP_UNIQUE, text="Seconds spent on IP solves for the draw."),
     "solver_retries": dict(kind="category", applies=ALL, text=(

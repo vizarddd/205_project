@@ -9,6 +9,10 @@ Checks to run before trusting any simulation output.
    nearest-optimum distance independently of the solver.
 3. The m = n bounded rate. With m = n, symmetric entries and c independent of A,
    the LP is always feasible and is bounded with probability exactly 2^(-n).
+5. Delta(A): exact subdeterminant routine against hand values, a totally
+   unimodular matrix (Delta = 1) and floating-point determinants on random
+   small integer matrices. The brute-force instances with integer A also
+   check the n * Delta bound against the enumerated nearest distance.
 4. The two LP uniqueness tests (duals at a nondegenerate vertex, coordinate
    ranges otherwise) agree wherever both can be applied. The range test works
    with a small tolerance on the objective, so it cannot separate a true tie
@@ -138,6 +142,10 @@ def brute_force(n_values=(2, 3), per_setting=300, U=6):
                     bad.append((i, "nearest distance", r["dist_inf"], d))
                 elif r["exact_check_failed"]:
                     bad.append((i, "exact check failed"))
+                elif integer and not (d <= n * S.max_subdeterminant(A) + 1e-9):
+                    bad.append((i, "n * Delta bound violated by enumerated distance", d))
+                elif integer and r["bound_holds"] is not True:
+                    bad.append((i, "bound_holds column wrong", r["bound_holds"]))
             check(f"n = {n}, {mode} data, {per_setting} instances", not bad,
                   f"{len(bad)} mismatches" + (f", first: {bad[0]}" if bad else ""))
     print("  outcomes exercised:", dict(sorted(seen.items())))
@@ -200,7 +208,33 @@ def uniqueness_agree(per_setting=500):
               + (f", first: {disagree[0]}" if disagree else ""))
 
 
+# ---------------------------------------------------------------------------
+# 5. Delta(A)
+# ---------------------------------------------------------------------------
+
+def delta_checks(trials=300):
+    print("5. Delta(A), the largest absolute subdeterminant")
+    check("worked example 3: Delta = 4", S.max_subdeterminant([[0, 4], [1, -4]]) == 4)
+    check("worked example 2: Delta = 3", S.max_subdeterminant([[2, 1], [1, 2], [-1, 0], [0, -1]]) == 3)
+    # interval matrix (consecutive ones in each row) is totally unimodular
+    tu = [[1, 1, 0, 0], [0, 1, 1, 1], [1, 1, 1, 0], [0, 0, 1, 1], [1, 1, 1, 1], [0, 1, 0, 0]]
+    check("interval matrix (totally unimodular): Delta = 1", S.max_subdeterminant(tu) == 1)
+    check("diagonal diag(2, 3, 5): Delta = 30", S.max_subdeterminant(np.diag([2, 3, 5])) == 30)
+    rng = np.random.default_rng(42)
+    bad = 0
+    for _ in range(trials):
+        m, n = rng.integers(2, 7), rng.integers(2, 5)
+        A = rng.integers(-3, 4, (m, n))
+        ref = max(abs(round(np.linalg.det(A[np.ix_(r, c)])))
+                  for k in range(1, min(m, n) + 1)
+                  for r in itertools.combinations(range(m), k)
+                  for c in itertools.combinations(range(n), k))
+        bad += S.max_subdeterminant(A) != ref
+    check(f"{trials} random small integer matrices match floating-point determinants", bad == 0, f"{bad} mismatches")
+
+
 if __name__ == "__main__":
+    delta_checks()
     hand_examples()
     brute_force()
     square_rate()
